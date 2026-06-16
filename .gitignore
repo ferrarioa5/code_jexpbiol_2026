@@ -6,3 +6,5 @@ __pycache__/
 
 # Build outputs from cuda/*.cu
 out_*/
+*.svg
+.docx
