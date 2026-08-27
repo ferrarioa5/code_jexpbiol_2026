@@ -8,3 +8,4 @@ __pycache__/
 out_*/
 *.svg
 .docx
+.png
