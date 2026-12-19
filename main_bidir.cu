@@ -2,8 +2,8 @@
 //
 // One unified tool for every oscillator model used in the paper:
 //   --model matsuoka   Matsuoka half-centre (continuous ODE, RK4)
-//   --model vdp        Van der Pol oscillator (continuous ODE, RK4)
 //   --model adex       4-neuron AdEx spiking CPG (forward Euler + bursts)
+// (The Kuramoto tongue is analytical and is computed in arnold_tongues.ipynb.)
 //
 // Two oscillators with mutual coupling K.  Intrinsic (burst) frequencies are
 // set symmetrically around f0:
@@ -16,23 +16,23 @@
 // p:q resonance appear at  df = 2(q−p)/(q+p), symmetric about df = 0.
 //
 // Winding number  W = |Θ_2| / |Θ_1|:
-//   matsuoka / vdp : atan2 phase accumulation about the limit-cycle centroid.
-//   adex           : burst-onset continuous-phase ratio (burst-count ratio when
-//                    the continuous estimate fails).
+//   matsuoka : atan2 phase accumulation about the limit-cycle centroid.
+//   adex     : burst-onset continuous-phase ratio (burst-count ratio when
+//              the continuous estimate fails).
 //
 // Compilation:
 //   nvcc main_bidir.cu -o bidir_sweep -arch=native --expt-relaxed-constexpr
 // (-arch=native targets the installed GPU; arnold_tongues.ipynb uses the same flags.)
 //
 // Usage:
-//   ./bidir_sweep --model matsuoka|vdp|adex [--n-df 256] [--n-K 128]
+//   ./bidir_sweep --model matsuoka|adex [--n-df 256] [--n-K 128]
 //                 [--df-min -1.2] [--df-max 1.2] [--K-min 0] [--K-max 0.7]
 //                 [--n-trans N] [--n-wind N] [--dt h]
-//                 [--mu X] [--outdir PATH] [--quiet]
+//                 [--outdir PATH] [--quiet]
 //
 // Note: for --model adex the integration step --dt is in milliseconds and the
 // coupling range --K-max is much larger (synaptic current in pA); for the
-// continuous models --dt is in seconds.
+// Matsuoka model --dt is in seconds.
 
 #include <algorithm>
 #include <cmath>
@@ -65,15 +65,13 @@ typedef float  Real;
 typedef double Time;
 
 #define MATSUOKA_NEQN 8
-#define VDP_NEQN      4
 #define TWO_PI_F      6.2831853071795865f
 
-enum ModelKind { MODEL_MATSUOKA = 0, MODEL_VDP = 1, MODEL_ADEX = 2 };
+enum ModelKind { MODEL_MATSUOKA = 0, MODEL_ADEX = 1 };
 
 static const char *model_name(int kind) {
     switch (kind) {
         case MODEL_MATSUOKA: return "matsuoka";
-        case MODEL_VDP:      return "vdp";
         case MODEL_ADEX:     return "adex";
         default:             return "unknown";
     }
@@ -119,8 +117,6 @@ struct Params {
     Real beta;              // self-inhibition (Matsuoka)
     Real w_intra;           // intra-oscillator inhibition (Matsuoka)
     Real c;                 // tonic drive (Matsuoka)
-    Real mu;                // VdP nonlinearity
-    Real I_ext;             // VdP external current
     Real f0;                // centre frequency (Hz)
     Time T0;                // autonomous period at f0 (s)
     Real cx, cy;            // centroid of first neuron at df = 0
@@ -133,7 +129,7 @@ struct Params {
 __constant__ __device__ Params g_par;
 
 // ===========================================================================
-// Continuous-ODE models (matsuoka / vdp) — device dynamics
+// Matsuoka half-centre oscillators (continuous ODE) — device dynamics
 // ===========================================================================
 
 __device__ __forceinline__ Real relu(Real x) { return x > (Real)0 ? x : (Real)0; }
@@ -164,57 +160,29 @@ __device__ void dydt_matsuoka(Time t, const Real *y, Real *F, Real df, Real K) {
     F[7] = (-v2B + relu(x2B)) / tau_a2;
 }
 
-__device__ void dydt_vdp(Time t, const Real *y, Real *F, Real df, Real K) {
-    Real f1 = g_par.f0 + df / (Real)2;
-    Real f2 = g_par.f0 - df / (Real)2;
-    Real tau_1 = (f1 > (Real)0) ? g_par.tau_ref * g_par.f0 / f1 : g_par.tau_ref;
-    Real tau_2 = (f2 > (Real)0) ? g_par.tau_ref * g_par.f0 / f2 : g_par.tau_ref;
-
-    Real mu = g_par.mu, I = g_par.I_ext;
-    Real xA = y[0], yA = y[1];
-    Real xB = y[2], yB = y[3];
-
-    F[0] = yA / tau_1;
-    F[1] = (mu * ((Real)1 - xA * xA) * yA - xA - K * xB + I) / tau_1;
-    F[2] = yB / tau_2;
-    F[3] = (mu * ((Real)1 - xB * xB) * yB - xB - K * xA + I) / tau_2;
-}
-
 __device__ void rk4(Real *y, Time t, Time dt, Real df, Real K) {
-    int neqn = (g_par.kind == MODEL_MATSUOKA) ? MATSUOKA_NEQN : VDP_NEQN;
+    const int neqn = MATSUOKA_NEQN;
     Real F[MATSUOKA_NEQN], k1[MATSUOKA_NEQN], k2[MATSUOKA_NEQN],
          k3[MATSUOKA_NEQN], k4[MATSUOKA_NEQN], yt[MATSUOKA_NEQN];
     Real hdt = (Real)dt;
 
-    auto call_dydt = [&](Real *Y, Real *Fout) {
-        if (g_par.kind == MODEL_MATSUOKA)
-            dydt_matsuoka(t, Y, Fout, df, K);
-        else
-            dydt_vdp(t, Y, Fout, df, K);
-    };
-
-    call_dydt(y, F);
+    dydt_matsuoka(t, y, F, df, K);
     for (int j=0; j<neqn; ++j) { k1[j] = hdt*F[j]; yt[j] = y[j] + (Real)0.5*k1[j]; }
-    call_dydt(yt, F);
+    dydt_matsuoka(t, yt, F, df, K);
     for (int j=0; j<neqn; ++j) { k2[j] = hdt*F[j]; yt[j] = y[j] + (Real)0.5*k2[j]; }
-    call_dydt(yt, F);
+    dydt_matsuoka(t, yt, F, df, K);
     for (int j=0; j<neqn; ++j) { k3[j] = hdt*F[j]; yt[j] = y[j] + k3[j]; }
-    call_dydt(yt, F);
+    dydt_matsuoka(t, yt, F, df, K);
     for (int j=0; j<neqn; ++j) { k4[j] = hdt*F[j]; }
     for (int j=0; j<neqn; ++j)
         y[j] += (k1[j] + (Real)2*k2[j] + (Real)2*k3[j] + k4[j]) / (Real)6;
 }
 
 __device__ void initial_state(Real *y) {
-    if (g_par.kind == MODEL_MATSUOKA) {
-        y[0] = (Real)0.1;  y[1] = (Real)0.0;
-        y[2] = (Real)-0.1; y[3] = (Real)0.0;
-        y[4] = (Real)-0.08; y[5] = (Real)0.0;
-        y[6] = (Real)0.08;  y[7] = (Real)0.0;
-    } else {
-        y[0] = (Real)2.0;  y[1] = (Real)0.0;
-        y[2] = (Real)-2.0; y[3] = (Real)0.0;
-    }
+    y[0] = (Real)0.1;  y[1] = (Real)0.0;
+    y[2] = (Real)-0.1; y[3] = (Real)0.0;
+    y[4] = (Real)-0.08; y[5] = (Real)0.0;
+    y[6] = (Real)0.08;  y[7] = (Real)0.0;
 }
 
 // Winding number: W = |Θ_2| / |Θ_1|  via atan2 phase accumulation
@@ -232,9 +200,8 @@ __device__ Time winding_number(Real df, Real K) {
     Time t = 0.0;
     for (long i = 0; i < n_trans; ++i) { rk4(y, t, h, df, K); t += h; }
 
-    int idx_xA = 0, idx_vA = 1;
-    int idx_xB = (g_par.kind == MODEL_MATSUOKA) ? 4 : 2;
-    int idx_vB = (g_par.kind == MODEL_MATSUOKA) ? 5 : 3;
+    const int idx_xA = 0, idx_vA = 1;   // x1, v1 of oscillator A
+    const int idx_xB = 4, idx_vB = 5;   // x1, v1 of oscillator B
 
     Time theta_1 = 0.0, theta_2 = 0.0;
     Real th1_old = atan2f(y[idx_vA] - g_par.cy, y[idx_xA] - g_par.cx);
@@ -544,7 +511,7 @@ __global__ void bidir_adex_kernel(const Time *__restrict__ gGlobal,
 }
 
 // ===========================================================================
-// Host: autonomous reference oscillator at df = 0  (matsuoka / vdp)
+// Host: autonomous Matsuoka reference oscillator at df = 0
 // ===========================================================================
 
 static void host_rhs_matsuoka_auto(const double *y, double *F,
@@ -556,12 +523,6 @@ static void host_rhs_matsuoka_auto(const double *y, double *F,
     F[1] = (-v1 + relu_h(x1)) / tau_a;
     F[2] = (-x2 - beta * v2 - w * relu_h(x1) + c) / tau_r;
     F[3] = (-v2 + relu_h(x2)) / tau_a;
-}
-static void host_rhs_vdp_auto(const double *y, double *F,
-                               double tau, double mu, double I) {
-    double x = y[0], yv = y[1];
-    F[0] = yv / tau;
-    F[1] = (mu * (1.0 - x * x) * yv - x + I) / tau;
 }
 
 static void host_rk4_auto(void (*rhs)(const double*,double*,double,double,double,double,double),
@@ -580,47 +541,32 @@ static void host_rk4_auto(void (*rhs)(const double*,double*,double,double,double
         y[j] += (k1[j] + 2.0*k2[j] + 2.0*k3[j] + k4[j]) / 6.0;
 }
 
-static void reference_oscillator(int kind,
-                                 double tau_ref, double adapt_ratio,
+static void reference_oscillator(double tau_ref, double adapt_ratio,
                                  double beta, double w_intra, double c,
-                                 double mu, double I_ext,
                                  double dt, double tTransient, double tSample,
                                  double *T_out,
                                  double *cx_out, double *cy_out,
                                  double *cx2_out, double *cy2_out) {
-    int neqn = (kind == MODEL_MATSUOKA) ? 4 : 2;
+    const int neqn = 4;
     double y[8] = {0};
-    if (kind == MODEL_MATSUOKA)
-        { y[0]=0.1; y[1]=0.0; y[2]=-0.1; y[3]=0.0; }
-    else
-        { y[0]=2.0; y[1]=0.0; }
+    y[0]=0.1; y[1]=0.0; y[2]=-0.1; y[3]=0.0;
 
     int N_trans = (int)std::ceil(tTransient / dt);
     int N_samp  = (int)std::ceil(tSample    / dt);
 
-    void (*rhs)(const double*,double*,double,double,double,double,double) =
-        (kind == MODEL_MATSUOKA) ? host_rhs_matsuoka_auto : nullptr;
-    auto rhs_vdp_wrap = [](const double *yy, double *F,
-                            double p1,double p2,double p3,double p4,double p5) {
-        host_rhs_vdp_auto(yy, F, p1, p2, p3);
+    auto step = [&](double *yy) {
+        host_rk4_auto(host_rhs_matsuoka_auto, yy, dt, neqn,
+                      tau_ref, tau_ref*adapt_ratio, beta, w_intra, c);
     };
 
-    for (int i = 0; i < N_trans; ++i) {
-        if (kind == MODEL_MATSUOKA)
-            host_rk4_auto(rhs, y, dt, neqn, tau_ref, tau_ref*adapt_ratio, beta, w_intra, c);
-        else
-            host_rk4_auto(rhs_vdp_wrap, y, dt, neqn, tau_ref, mu, I_ext, 0.0, 0.0);
-    }
+    for (int i = 0; i < N_trans; ++i) step(y);
 
     std::vector<double> xs(N_samp);
     {
         double yl[8]; for (int j=0;j<neqn;++j) yl[j]=y[j];
         for (int i = 0; i < N_samp; ++i) {
             xs[i] = yl[0];
-            if (kind == MODEL_MATSUOKA)
-                host_rk4_auto(rhs, yl, dt, neqn, tau_ref, tau_ref*adapt_ratio, beta, w_intra, c);
-            else
-                host_rk4_auto(rhs_vdp_wrap, yl, dt, neqn, tau_ref, mu, I_ext, 0.0, 0.0);
+            step(yl);
         }
     }
 
@@ -647,18 +593,12 @@ static void reference_oscillator(int kind,
     {
         double yl[8]; for (int j=0;j<neqn;++j) yl[j]=y[j];
         double tcur = 0.0;
-        auto advance = [&]() {
-            if (kind == MODEL_MATSUOKA)
-                host_rk4_auto(rhs, yl, dt, neqn, tau_ref, tau_ref*adapt_ratio, beta, w_intra, c);
-            else
-                host_rk4_auto(rhs_vdp_wrap, yl, dt, neqn, tau_ref, mu, I_ext, 0.0, 0.0);
-            tcur += dt;
-        };
+        auto advance = [&]() { step(yl); tcur += dt; };
         while (tcur < t0) advance();
         double sx=0, sy=0, sx2=0, sy2=0; int cnt=0;
         while (tcur < t0 + T) {
             sx += yl[0]; sy += yl[1];
-            if (kind == MODEL_MATSUOKA) { sx2 += yl[2]; sy2 += yl[3]; }
+            sx2 += yl[2]; sy2 += yl[3];
             ++cnt; advance();
         }
         *cx_out  = (cnt>0) ? sx/cnt  : 0.0;
@@ -849,15 +789,14 @@ static double measure_f0(double dt_ms) {
 // ---------------------------------------------------------------------------
 
 struct CLI {
-    ModelKind model = MODEL_VDP;
+    ModelKind model = MODEL_MATSUOKA;
+    bool   model_set = false;
     int  n_df = 256, n_K = 128;
     double df_min = -1.2, df_max = 1.2;
     double K_min  =  0.0, K_max  = 0.7;
     int    n_trans = 80, n_wind = 300;
     double dt = 1e-3;
     bool   dt_set = false;
-    double mu = 0.0;
-    bool   mu_set = false;
     std::string outdir = ".";
     bool   quiet = false;
 };
@@ -865,15 +804,14 @@ struct CLI {
 static void usage() {
     std::cout <<
         "Usage: bidir_sweep [options]\n"
-        "  --model matsuoka|vdp|adex\n"
+        "  --model matsuoka|adex   (required)\n"
         "  --n-df N            grid along df (default 256)\n"
         "  --n-K  M            grid along K  (default 128)\n"
         "  --df-min X, --df-max X\n"
         "  --K-min X,  --K-max X\n"
         "  --n-trans N         transient periods\n"
         "  --n-wind  N         measurement periods\n"
-        "  --dt h              integration step (s for ode models, ms for adex)\n"
-        "  --mu X              VdP mu override (default 1.0)\n"
+        "  --dt h              integration step (s for matsuoka, ms for adex)\n"
         "  --outdir PATH       output directory (default .)\n"
         "  --quiet\n"
         "  --help\n";
@@ -903,9 +841,9 @@ static CLI parse_cli(int argc, char **argv) {
         if (a == "--model") {
             needs(1); std::string m = argv[++i];
             if (m == "matsuoka") c.model = MODEL_MATSUOKA;
-            else if (m == "vdp") c.model = MODEL_VDP;
             else if (m == "adex") c.model = MODEL_ADEX;
             else { std::fprintf(stderr, "unknown model %s\n", m.c_str()); std::exit(1); }
+            c.model_set = true;
         }
         else if (a == "--n-df")   { needs(1); parse_int(argv[++i], &c.n_df); }
         else if (a == "--n-K")    { needs(1); parse_int(argv[++i], &c.n_K); }
@@ -916,11 +854,13 @@ static CLI parse_cli(int argc, char **argv) {
         else if (a == "--n-trans"){ needs(1); parse_int(argv[++i], &c.n_trans); }
         else if (a == "--n-wind") { needs(1); parse_int(argv[++i], &c.n_wind); }
         else if (a == "--dt")     { needs(1); parse_real(argv[++i], &c.dt); c.dt_set = true; }
-        else if (a == "--mu")     { needs(1); parse_real(argv[++i], &c.mu); c.mu_set = true; }
         else if (a == "--outdir") { needs(1); c.outdir = argv[++i]; }
         else if (a == "--quiet")  { c.quiet = true; }
         else if (a == "--help" || a == "-h") { usage(); std::exit(0); }
         else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); usage(); std::exit(1); }
+    }
+    if (!c.model_set) {
+        std::fprintf(stderr, "--model is required\n"); usage(); std::exit(1);
     }
     // AdEx integrates in ms; default to a finer step unless the user set one.
     if (c.model == MODEL_ADEX && !c.dt_set) c.dt = 0.01;
@@ -949,26 +889,20 @@ int main(int argc, char **argv) {
         if (!cli.quiet)
             std::cout << " f0 = " << f0 << " Hz,  T0 = " << par.T0 << " s\n";
     } else {
-        par.f0 = (Real)1.0;
-        if (cli.model == MODEL_MATSUOKA) {
-            par.tau_ref     = (Real)0.112;
-            par.adapt_ratio = (Real)2.0;
-            par.beta        = (Real)2.5;
-            par.w_intra     = (Real)2.5;
-            par.c           = (Real)1.0;
-        } else {
-            par.tau_ref = (Real)0.15;
-            par.mu      = cli.mu_set ? (Real)cli.mu : (Real)1.0;
-            par.I_ext   = (Real)0.0;
-        }
+        // Matsuoka
+        par.f0          = (Real)1.0;
+        par.tau_ref     = (Real)0.112;
+        par.adapt_ratio = (Real)2.0;
+        par.beta        = (Real)2.5;
+        par.w_intra     = (Real)2.5;
+        par.c           = (Real)1.0;
 
         // Autonomous reference oscillator at df = 0
         double T0=0, cx=0, cy=0, cx2=0, cy2=0;
-        double tTrans = (cli.model==MODEL_MATSUOKA) ? 20.0 : 30.0;
+        double tTrans = 20.0;
         double tSamp  = tTrans;
-        reference_oscillator(par.kind, par.tau_ref, par.adapt_ratio,
+        reference_oscillator(par.tau_ref, par.adapt_ratio,
                              par.beta, par.w_intra, par.c,
-                             par.mu, par.I_ext,
                              std::min(cli.dt, 1e-4), tTrans, tSamp,
                              &T0, &cx, &cy, &cx2, &cy2);
 
@@ -1084,7 +1018,6 @@ int main(int argc, char **argv) {
                << "n_trans " << par.n_trans  << "\n"
                << "n_wind "  << par.n_wind   << "\n"
                << "dt "      << par.h_step   << "\n";
-            if (cli.model == MODEL_VDP) fm << "mu " << (double)par.mu << "\n";
         }
     }
 
