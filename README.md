@@ -21,6 +21,8 @@ phase-locks — across four oscillator models spanning levels of abstraction:
 | `arnold_tongues.ipynb` | Full study notebook: GPU/CUDA Arnold-tongue parameter sweeps plus the publication figures. **Requires an NVIDIA GPU + CUDA toolkit.** |
 | `main_bidir.cu` | Unified CUDA sweep tool used by `arnold_tongues.ipynb`. |
 | `requirements.txt` | Python dependencies for the interactive notebook. |
+| `CITATION.cff` | Citation metadata for this code. |
+| `LICENSE` | MIT License. |
 
 ## Run the interactive notebook online (free, no install)
 
@@ -39,3 +41,19 @@ jupyter lab interactive_oscillators.ipynb
 
 Reproducing the full Arnold-tongue sweeps additionally needs an NVIDIA GPU with
 the CUDA toolkit (`nvcc`); `arnold_tongues.ipynb` compiles and runs `main_bidir.cu`.
+The notebook writes the sweep results to `out_bidi_<model>/` and the figures as
+SVG files in the repository folder; these generated files are not tracked by git.
+
+## Authors
+
+- **Andrea Ferrario**: oscillator models, CUDA sweep tool and notebooks.
+- **Alessandro Pazzaglia** ([@AlexPazzaglia](https://github.com/AlexPazzaglia)):
+  the 4-neuron AdEx spiking CPG model and its burst-based phase analysis
+  (original Brian2 implementation, ported here to CUDA and NumPy).
+
+To cite this code, use the metadata in [`CITATION.cff`](CITATION.cff)
+(GitHub's "Cite this repository" button).
+
+## License
+
+Released under the [MIT License](LICENSE).

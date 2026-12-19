@@ -1,5 +1,7 @@
 # Dependencies for interactive_oscillators.ipynb (CPU-only, no CUDA).
 # Pinned loosely so Binder/Colab can resolve recent compatible wheels.
+# Last tested (2026-12) with Python 3.12, numpy 2.5.5, matplotlib 3.11.2,
+# ipywidgets 8.1.9, ipympl 0.10.0, notebook 7.6.5.
 numpy>=1.24
 matplotlib>=3.7
 ipywidgets>=8.0

@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite it using the metadata below."
+type: software
+title: "Bidirectionally coupled oscillators: Arnold tongues"
+authors:
+  - family-names: Ferrario
+    given-names: Andrea
+  - family-names: Pazzaglia
+    given-names: Alessandro
+license: MIT
+repository-code: "https://github.com/ferrarioa5/code_jexpbiol_2026"

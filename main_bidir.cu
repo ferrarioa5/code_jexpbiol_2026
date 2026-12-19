@@ -21,7 +21,8 @@
 //                    the continuous estimate fails).
 //
 // Compilation:
-//   nvcc main_bidir.cu -o bidir_sweep -arch=sm_89 --expt-relaxed-constexpr
+//   nvcc main_bidir.cu -o bidir_sweep -arch=native --expt-relaxed-constexpr
+// (-arch=native targets the installed GPU; arnold_tongues.ipynb uses the same flags.)
 //
 // Usage:
 //   ./bidir_sweep --model matsuoka|vdp|adex [--n-df 256] [--n-K 128]
